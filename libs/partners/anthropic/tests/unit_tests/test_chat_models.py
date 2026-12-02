@@ -5560,7 +5560,9 @@ def test_extras_with_multiple_fields() -> None:
     assert "input_examples" in tool_def
 
 
-@pytest.mark.parametrize("block_type", ["reasoning", "function_call"])
+@pytest.mark.parametrize(
+    "block_type", ["reasoning", "reasoning_content", "function_call"]
+)
 def test__format_messages_filters_non_anthropic_blocks(block_type: str) -> None:
     """Test that reasoning/function_call blocks are filtered for non-anthropic."""
     block = {"type": block_type, "other": "foo"}
@@ -5578,6 +5580,54 @@ def test__format_messages_filters_non_anthropic_blocks(block_type: str) -> None:
     )
     _, msgs = _format_messages([human, ai_anthropic], model=MODEL_NAME)
     assert any(b["type"] == block_type for b in msgs[1]["content"])
+
+
+def test_bedrock_converse_reasoning_not_sent_to_anthropic() -> None:
+    """An earlier ChatBedrockConverse turn's reasoning is not sent to Anthropic.
+
+    The Messages API has no `reasoning_content` block, so sending one fails the
+    request, e.g. when `ModelFallbackMiddleware` falls back from Bedrock.
+    """
+    converse_turn = AIMessage(  # type: ignore[misc]
+        content=[
+            {
+                "type": "reasoning_content",
+                "reasoning_content": {"text": "Let me check.", "signature": "sig"},
+            },
+            {
+                "type": "reasoning_content",
+                "reasoning_content": {"redacted_content": "abc"},
+            },
+            {"type": "text", "text": "Checking the weather."},
+            {
+                "type": "tool_use",
+                "id": "tooluse_1",
+                "name": "get_weather",
+                "input": {"city": "Paris"},
+            },
+        ],
+        tool_calls=[
+            {"name": "get_weather", "args": {"city": "Paris"}, "id": "tooluse_1"}
+        ],
+        response_metadata={"model_provider": "bedrock_converse"},
+    )
+    llm = ChatAnthropic(model=MODEL_NAME)
+    payload = llm._get_request_payload(
+        [
+            HumanMessage("Weather in Paris?"),  # type: ignore[misc]
+            converse_turn,
+            ToolMessage("Sunny", tool_call_id="tooluse_1"),  # type: ignore[misc]
+        ]
+    )
+    assert payload["messages"][1]["content"] == [
+        {"type": "text", "text": "Checking the weather."},
+        {
+            "type": "tool_use",
+            "name": "get_weather",
+            "input": {"city": "Paris"},
+            "id": "tooluse_1",
+        },
+    ]
 
 
 def test__format_messages_trailing_whitespace() -> None:

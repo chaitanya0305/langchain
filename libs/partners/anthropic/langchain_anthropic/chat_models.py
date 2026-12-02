@@ -790,7 +790,14 @@ def _format_messages(
                     if "type" not in block:
                         msg = "Dict content block must have a type key"
                         raise ValueError(msg)
-                    if block["type"] in ("reasoning", "function_call") and (
+                    # Reasoning and calls from other providers' formats, such as
+                    # OpenAI `reasoning` and Bedrock Converse `reasoning_content`.
+                    # The Messages API rejects them.
+                    if block["type"] in (
+                        "reasoning",
+                        "reasoning_content",
+                        "function_call",
+                    ) and (
                         not isinstance(message, AIMessage)
                         or message.response_metadata.get("model_provider")
                         != "anthropic"
