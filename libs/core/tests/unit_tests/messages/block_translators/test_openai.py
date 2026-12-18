@@ -1,12 +1,15 @@
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.messages import content as types
 from langchain_core.messages.block_translators.openai import (
     convert_to_openai_data_block,
 )
+from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from tests.unit_tests.language_models.chat_models.test_base import (
     _content_blocks_equal_ignore_id,
 )
@@ -823,3 +826,89 @@ def test_convert_to_v1_from_responses_async_tool_call() -> None:
         },
     ]
     assert message.content_blocks == expected_content
+
+
+class _ChatCompletionsStreamModel(BaseChatModel):
+    """Streams text, then two tool calls, like OpenAI Chat Completions."""
+
+    @property
+    def _llm_type(self) -> str:
+        return "chat-completions-stream"
+
+    def _generate(self, *_args: Any, **_kwargs: Any) -> ChatResult:
+        raise NotImplementedError
+
+    def _stream(self, *_args: Any, **_kwargs: Any) -> Iterator[ChatGenerationChunk]:
+        metadata = {"model_provider": "openai"}
+        chunks = [
+            AIMessageChunk(content="Let me ", response_metadata=metadata),
+            AIMessageChunk(content="check.", response_metadata=metadata),
+            AIMessageChunk(
+                content="",
+                tool_call_chunks=[
+                    {
+                        "name": "get_weather",
+                        "args": '{"city":',
+                        "id": "call_1",
+                        "index": 0,
+                    }
+                ],
+                response_metadata=metadata,
+            ),
+            AIMessageChunk(
+                content="",
+                tool_call_chunks=[
+                    {"name": None, "args": '"Paris"}', "id": None, "index": 0}
+                ],
+                response_metadata=metadata,
+            ),
+            AIMessageChunk(
+                content="",
+                tool_call_chunks=[
+                    {"name": "get_time", "args": "{}", "id": "call_2", "index": 1}
+                ],
+                response_metadata={**metadata, "finish_reason": "tool_calls"},
+            ),
+        ]
+        for chunk in chunks:
+            yield ChatGenerationChunk(message=chunk)
+
+
+def test_chat_completions_v1_stream_keeps_text_and_tool_calls_apart() -> None:
+    """A text block streamed before a tool call must not absorb the tool call."""
+    model = _ChatCompletionsStreamModel(output_version="v1")
+    full: AIMessageChunk | None = None
+    for chunk in model.stream("hi"):
+        full = chunk if full is None else full + chunk
+    assert full is not None
+
+    assert full.content == [
+        {"type": "text", "text": "Let me check.", "index": 0},
+        {
+            "type": "tool_call",
+            "name": "get_weather",
+            "args": {"city": "Paris"},
+            "id": "call_1",
+        },
+        {"type": "tool_call", "name": "get_time", "args": {}, "id": "call_2"},
+    ]
+    assert [tc["id"] for tc in full.tool_calls] == ["call_1", "call_2"]
+
+
+def test_chat_completions_chunk_tool_call_index_is_prefixed() -> None:
+    chunk = AIMessageChunk(
+        content="",
+        tool_call_chunks=[
+            {"name": "get_weather", "args": "", "id": "call_1", "index": 0}
+        ],
+        response_metadata={"model_provider": "openai"},
+    )
+    assert chunk.content_blocks == [
+        {
+            "type": "tool_call_chunk",
+            "id": "call_1",
+            "name": "get_weather",
+            "args": "",
+            "index": "lc_tc_0",
+        }
+    ]

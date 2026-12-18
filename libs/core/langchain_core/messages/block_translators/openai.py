@@ -304,7 +304,9 @@ def _convert_to_v1_from_chat_completions_chunk(
                 "args": tool_call_chunk.get("args"),
             }
             if (idx := tool_call_chunk.get("index")) is not None:
-                tc["index"] = idx
+                # Prefix to keep disjoint from the indices of other blocks, such
+                # as a text block streamed before the tool call.
+                tc["index"] = f"lc_tc_{idx}"
             content_blocks.append(tc)
 
     if refusal := chunk.additional_kwargs.get("refusal"):
